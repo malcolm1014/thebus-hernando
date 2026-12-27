@@ -86,3 +86,12 @@ test('normalizeVehicle: falls back across several plausible field-name casings r
   const alt = normalizeVehicle({ Id: '9', RouteID: 5, lat: 28.4, lon: -82.5, Direction: 45, Speed: 30 });
   assert.deepEqual(alt, { busId: '9', routeId: '5', routeName: null, lat: 28.4, lon: -82.5, course: 45, speed: 30 });
 });
+
+test('normalizeVehicle: passes on the trip and position time, never the driver', () => {
+  const { normalizeVehicle } = freshPascoModule();
+  const bus = normalizeVehicle({ VehicleId: 1, RouteId: 19, Latitude: 28.3, Longitude: -82.7, TripId: 630, Destination: 'Huey Ave & Tarpon Ave',
+    LastUpdated: '/Date(1798322865000-0500)/', DriverName: 'Someone' });
+  assert.equal(bus.trip, '0630|Huey Ave & Tarpon Ave');
+  assert.equal(bus.positionAt, '2026-12-26T22:07:45.000Z');
+  assert.equal(JSON.stringify(bus).includes('Someone'), false);
+});

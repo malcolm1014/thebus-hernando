@@ -63,6 +63,13 @@ function pick(obj, names) {
   return null;
 }
 
+/** "/Date(1798322865000-0500)/" -> ISO time, or null. */
+function parseAvailDate(s) {
+  const m = /\/Date\((\d+)/.exec(s || '');
+  return m ? new Date(Number(m[1])).toISOString() : null;
+}
+
+/** Never add the driver-name fields this feed carries: they are not ours to republish. */
 function normalizeVehicle(v) {
   const lat = pick(v, ['Latitude', 'lat']);
   const lon = pick(v, ['Longitude', 'lon', 'Longitutde']); // a real Avail API typo seen in the wild for some agencies -- kept as a defensive fallback, not a guess made up here
@@ -76,6 +83,12 @@ function normalizeVehicle(v) {
     lon: Number(lon),
     course: (() => { const h = pick(v, ['Heading', 'CalculatedCourse', 'Direction']); return h != null ? Number(h) : null; })(),
     speed: (() => { const s = pick(v, ['GroundSpeed', 'Speed']); return s != null ? Number(s) : null; })(),
+    // The trip being driven, as "HHMM|headsign": Avail's TripId is the trip's
+    // start time, which with its destination picks out one GTFS trip
+    // (checked against a live payload 2026-12-26). Left out when unknown.
+    ...(v.TripId != null && v.Destination ? { trip: `${String(v.TripId).padStart(4, '0')}|${v.Destination}` } : {}),
+    // When the bus reported this position, which can be older than our poll.
+    ...(parseAvailDate(v.LastUpdated) ? { positionAt: parseAvailDate(v.LastUpdated) } : {}),
   };
 }
 

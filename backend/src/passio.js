@@ -33,16 +33,55 @@ const SYSTEM_ID = '5732';
 const CACHE_TTL_MS = 8000;
 let cache = { data: null, expiresAt: 0 };
 
+// Passio's own route id -> our GTFS route_id (its "groupId"; checked against
+// a live payload 2026-12-26). Optional: without it buses still go out, just
+// without gtfsRouteId.
+const ROUTES_CACHE_TTL_MS = 10 * 60 * 1000;
+let routesCache = { map: new Map(), expiresAt: 0 };
+async function getGtfsRouteIds() {
+  if (Date.now() < routesCache.expiresAt) return routesCache.map;
+  try {
+    const res = await fetch(`${PASSIO_BASE}/mapGetData.php?getRoutes=2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ systemSelected0: SYSTEM_ID, amount: 1 }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const all = (await res.json()).all || [];
+    routesCache = {
+      map: new Map(all.filter((r) => r.groupId).map((r) => [String(r.myid), String(r.groupId)])),
+      expiresAt: Date.now() + ROUTES_CACHE_TTL_MS,
+    };
+  } catch (err) {
+    console.error('[passio] route list failed, keeping the previous one:', err.message);
+    routesCache.expiresAt = Date.now() + 60 * 1000;
+  }
+  return routesCache.map;
+}
+
+/** Whole minutes since Passio last heard from a bus: it only gives a Florida clock time, "05:08 PM". */
+function quietMinutes(created, now = new Date()) {
+  const m = /^(\d+):(\d\d) (AM|PM)$/.exec(created || '');
+  if (!m) return null;
+  const [h, min] = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }).format(now).split(':').map(Number);
+  const quiet = (h * 60 + min - (Number(m[1]) % 12 + (m[3] === 'PM' ? 12 : 0)) * 60 - Number(m[2]) + 1440) % 1440;
+  return quiet > 1430 ? 0 : quiet; // their clock is slightly ahead of ours, not a day behind
+}
+
 async function fetchLiveBuses() {
   if (cache.data && Date.now() < cache.expiresAt) {
     return cache.data;
   }
 
-  const res = await fetch(`${PASSIO_BASE}/mapGetData.php?getBuses=2`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ s0: SYSTEM_ID, sA: 1 }),
-  });
+  const [res, gtfsRouteIds] = await Promise.all([
+    fetch(`${PASSIO_BASE}/mapGetData.php?getBuses=2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ s0: SYSTEM_ID, sA: 1 }),
+    }),
+    getGtfsRouteIds(),
+  ]);
   if (!res.ok) {
     throw new Error(`Passio live-bus request failed: HTTP ${res.status}`);
   }
@@ -70,6 +109,11 @@ async function fetchLiveBuses() {
       lon: Number(v.longitude),
       course: v.calculatedCourse != null ? Number(v.calculatedCourse) : null,
       speed: v.speed != null ? Number(v.speed) : null,
+      // The trip being driven, as a GTFS trip_id. Left out when unknown.
+      // Only when the position is clearly old; a fresh one has no exact time.
+      ...(quietMinutes(v.createdTime) >= 2 ? { positionAt: new Date(Date.now() - quietMinutes(v.createdTime) * 60000).toISOString() } : {}),
+      ...(v.tripId ? { trip: String(v.tripId) } : {}),
+      ...(gtfsRouteIds.has(String(v.routeId)) ? { gtfsRouteId: gtfsRouteIds.get(String(v.routeId)) } : {}),
     });
   }
 
@@ -78,4 +122,4 @@ async function fetchLiveBuses() {
   return result;
 }
 
-module.exports = { fetchLiveBuses };
+module.exports = { fetchLiveBuses, quietMinutes };
