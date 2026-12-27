@@ -66,3 +66,29 @@ test('throws when the upstream request fails, rather than silently returning emp
     global.fetch = originalFetch;
   }
 });
+
+test('adds the GTFS trip and route when Passio gives them, and survives a failed route list', async () => {
+  const originalFetch = global.fetch;
+  const buses = { buses: { 1: [{ routeId: '59261', route: 'Route 2', tripId: '868554', latitude: '28.5', longitude: '-82.5' }] } };
+  try {
+    global.fetch = async (url) => ({ ok: true, json: async () => (String(url).includes('getRoutes') ? { all: [{ myid: '59261', groupId: '7398' }] } : buses) });
+    const [bus] = (await freshPassioModule().fetchLiveBuses()).buses;
+    assert.equal(bus.trip, '868554');
+    assert.equal(bus.gtfsRouteId, '7398');
+    global.fetch = async (url) => (String(url).includes('getRoutes') ? { ok: false, status: 500 } : { ok: true, json: async () => buses });
+    const [plain] = (await freshPassioModule().fetchLiveBuses()).buses;
+    assert.equal(plain.lat, 28.5);
+    assert.equal('gtfsRouteId' in plain, false);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('quietMinutes: age of a Florida clock time, across noon and midnight', () => {
+  const { quietMinutes } = freshPassioModule();
+  assert.equal(quietMinutes('05:02 PM', new Date('2026-12-26T22:08:30Z')), 6);
+  assert.equal(quietMinutes('11:59 PM', new Date('2026-12-27T05:01:00Z')), 2);
+  assert.equal(quietMinutes('12:00 PM', new Date('2026-12-26T17:00:59Z')), 0);
+  assert.equal(quietMinutes('05:09 PM', new Date('2026-12-26T22:08:59Z')), 0);
+  assert.equal(quietMinutes(undefined), null);
+});
